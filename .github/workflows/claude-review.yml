@@ -65,7 +65,7 @@ jobs:
             after successfully reading and reviewing the diff. Set it to false if you
             could not complete the review.
           claude_args: >-
-            --model "${{ inputs.model }}" --max-turns 20 --permission-mode dontAsk
+            --model "${{ inputs.model }}" --effort max --max-turns 20 --permission-mode dontAsk
             --tools Read,Glob,Grep --allowedTools Read,Glob,Grep --disallowedTools 'mcp__*'
             --json-schema '{"type":"object","properties":{"review":{"type":"string"},"reviewed":{"type":"boolean"}},"required":["review","reviewed"],"additionalProperties":false}'
 
