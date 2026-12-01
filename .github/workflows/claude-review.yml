@@ -23,12 +23,14 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.sender.type == 'User' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # --effort max takes about 4-11 seconds per turn, so 60 turns can need ~11 minutes.
+    timeout-minutes: 30
     permissions:
       contents: read
       pull-requests: read
     outputs:
       result: ${{ steps.claude.outputs.structured_output }}
+      diff_too_large: ${{ steps.diff.outputs.too_large }}
     steps:
       - name: Check out the trusted base commit
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -43,11 +45,23 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           review_dir=$(mktemp -d "$GITHUB_WORKSPACE/.claude-review.XXXXXX")
-          gh pr diff "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" > "$review_dir/pull-request.diff"
-          printf 'path=%s\n' "$review_dir/pull-request.diff" >> "$GITHUB_OUTPUT"
+          if gh pr diff "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+            > "$review_dir/pull-request.diff" 2> "$review_dir/gh-pr-diff.err"; then
+            printf 'path=%s\n' "$review_dir/pull-request.diff" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          cat "$review_dir/gh-pr-diff.err" >&2
+          # GitHub refuses diffs past its size limits (HTTP 406, "too_large").
+          if grep -q 'too_large' "$review_dir/gh-pr-diff.err"; then
+            echo "::notice::The diff is too large for the GitHub API, so the review is skipped."
+            printf 'too_large=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          exit 1
 
       - name: Review with Claude Code
         id: claude
+        if: steps.diff.outputs.too_large != 'true'
         env:
           CLAUDE_CODE_SAFE_MODE: "1"
         uses: anthropics/claude-code-action@b316733c35db57a22f891345e735bf74e2ed4ac8 # v1
@@ -64,8 +78,11 @@ jobs:
             changes briefly and say if you found no issues. Set reviewed to true only
             after successfully reading and reviewing the diff. Set it to false if you
             could not complete the review.
+            You have at most 60 turns, and returning the result takes one of them. A run
+            that reaches the limit is discarded, so keep to about 45 tool calls. When you
+            get close, stop reading and return the review, naming what you could not check.
           claude_args: >-
-            --model "${{ inputs.model }}" --effort max --max-turns 20 --permission-mode dontAsk
+            --model "${{ inputs.model }}" --effort max --max-turns 60 --permission-mode dontAsk
             --tools Read,Glob,Grep --allowedTools Read,Glob,Grep --disallowedTools 'mcp__*'
             --json-schema '{"type":"object","properties":{"review":{"type":"string"},"reviewed":{"type":"boolean"}},"required":["review","reviewed"],"additionalProperties":false}'
 
@@ -80,11 +97,15 @@ jobs:
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           REVIEW_RESULT: ${{ needs.review.outputs.result }}
+          DIFF_TOO_LARGE: ${{ needs.review.outputs.diff_too_large }}
         with:
           script: |
+            const diffTooLarge = process.env.DIFF_TOO_LARGE === 'true';
             const result = JSON.parse(process.env.REVIEW_RESULT || '{}');
-            const review = result.review?.trim();
-            if (!result.reviewed || !review) {
+            const review = diffTooLarge
+              ? '差分が大きすぎて GitHub から取得できない（ファイル数か行数が上限を超えている）ため、自動レビューを省略しました。PR を小さく分けると自動レビューの対象になります。'
+              : result.review?.trim();
+            if (!diffTooLarge && (!result.reviewed || !review)) {
               core.setFailed('Claude did not complete the review.');
               return;
             }
