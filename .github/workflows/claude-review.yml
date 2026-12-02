@@ -23,7 +23,7 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.sender.type == 'User' }}
     runs-on: ubuntu-latest
-    # --effort max takes about 4-11 seconds per turn, so 60 turns can need ~11 minutes.
+    # --effort max takes about 4-11 seconds per turn, so 100 turns can need ~18 minutes.
     timeout-minutes: 30
     permissions:
       contents: read
@@ -78,11 +78,14 @@ jobs:
             changes briefly and say if you found no issues. Set reviewed to true only
             after successfully reading and reviewing the diff. Set it to false if you
             could not complete the review.
-            You have at most 60 turns, and returning the result takes one of them. A run
-            that reaches the limit is discarded, so keep to about 45 tool calls. When you
-            get close, stop reading and return the review, naming what you could not check.
+            Keep to about 45 tool calls. Once you have made about 45, stop reading and
+            return the review, naming what you could not check. A run that goes past 100
+            turns is discarded with nothing posted, and returning the result takes a turn.
+          # The soft budget in the prompt is about 45 tool calls, but large diffs have
+          # run to 54-67 turns. The action discards any run past --max-turns, so keep
+          # the hard limit well above the budget.
           claude_args: >-
-            --model "${{ inputs.model }}" --effort max --max-turns 60 --permission-mode dontAsk
+            --model "${{ inputs.model }}" --effort max --max-turns 100 --permission-mode dontAsk
             --tools Read,Glob,Grep --allowedTools Read,Glob,Grep --disallowedTools 'mcp__*'
             --json-schema '{"type":"object","properties":{"review":{"type":"string"},"reviewed":{"type":"boolean"}},"required":["review","reviewed"],"additionalProperties":false}'
 
