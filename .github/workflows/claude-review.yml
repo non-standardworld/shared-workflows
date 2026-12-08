@@ -29,7 +29,11 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
+      # GitHub drops a job output that matches a masked value ("Skip output ... since it
+      # may contain secret"), so result can arrive empty even when the review finished.
+      # reviewed is a separate, plain flag so the comment job can tell the two apart.
       result: ${{ steps.claude.outputs.structured_output }}
+      reviewed: ${{ steps.log.outputs.reviewed }}
       diff_too_large: ${{ steps.diff.outputs.too_large }}
     steps:
       - name: Check out the trusted base commit
@@ -89,6 +93,24 @@ jobs:
             --tools Read,Glob,Grep --allowedTools Read,Glob,Grep --disallowedTools 'mcp__*'
             --json-schema '{"type":"object","properties":{"review":{"type":"string"},"reviewed":{"type":"boolean"}},"required":["review","reviewed"],"additionalProperties":false}'
 
+      # The log is masked, so if GitHub drops the result output, the review can still be
+      # read here, with *** where it matched a secret.
+      - name: Show the review in the log
+        id: log
+        if: steps.diff.outputs.too_large != 'true'
+        env:
+          STRUCTURED_OUTPUT: ${{ steps.claude.outputs.structured_output }}
+        run: |
+          reviewed=$(jq -r '.reviewed == true' <<< "${STRUCTURED_OUTPUT:-null}" 2>/dev/null || echo false)
+          printf 'reviewed=%s\n' "$reviewed" >> "$GITHUB_OUTPUT"
+          echo "::group::Claude review (reviewed: $reviewed)"
+          # The review quotes PR content, so turn off workflow commands while printing it.
+          stop_token=$(openssl rand -hex 16)
+          echo "::stop-commands::$stop_token"
+          jq -r '.review // ""' <<< "${STRUCTURED_OUTPUT:-null}" 2>/dev/null || true
+          echo "::$stop_token::"
+          echo "::endgroup::"
+
   comment:
     needs: review
     runs-on: ubuntu-latest
@@ -100,17 +122,29 @@ jobs:
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           REVIEW_RESULT: ${{ needs.review.outputs.result }}
+          REVIEWED: ${{ needs.review.outputs.reviewed }}
           DIFF_TOO_LARGE: ${{ needs.review.outputs.diff_too_large }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         with:
           script: |
             const diffTooLarge = process.env.DIFF_TOO_LARGE === 'true';
             const result = JSON.parse(process.env.REVIEW_RESULT || '{}');
-            const review = diffTooLarge
-              ? '差分が大きすぎて GitHub から取得できない（ファイル数か行数が上限を超えている）ため、自動レビューを省略しました。PR を小さく分けると自動レビューの対象になります。'
-              : result.review?.trim();
-            if (!diffTooLarge && (!result.reviewed || !review)) {
-              core.setFailed('Claude did not complete the review.');
-              return;
+            // The review finished, but GitHub dropped the result output because it matched
+            // a masked value. Do not try to recover the text: the check is what keeps a
+            // leaked secret off the pull request. Point to the masked log instead.
+            const withheld = !diffTooLarge && !process.env.REVIEW_RESULT && process.env.REVIEWED === 'true';
+            let review;
+            if (diffTooLarge) {
+              review = '差分が大きすぎて GitHub から取得できない（ファイル数か行数が上限を超えている）ため、自動レビューを省略しました。PR を小さく分けると自動レビューの対象になります。';
+            } else if (withheld) {
+              review = `レビューは完了しましたが、結果にシークレットと一致する文字列が含まれている可能性があると GitHub Actions が判定したため、本文を投稿できませんでした。レビュー内容は[実行ログ](${process.env.RUN_URL})の review ジョブ「Show the review in the log」ステップで確認できます（一致した部分は *** で伏せられています）。`;
+              core.setFailed('GitHub Actions dropped the review because it may contain a secret. Read it in the review job log.');
+            } else {
+              review = result.review?.trim();
+              if (!result.reviewed || !review) {
+                core.setFailed('Claude did not complete the review.');
+                return;
+              }
             }
 
             const pull = context.payload.pull_request;
