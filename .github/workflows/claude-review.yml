@@ -6,6 +6,11 @@ on:
       model:
         type: string
         required: true
+      sparse-checkout:
+        description: レビューで読み込む範囲。.gitignore と同じ書き方で、1行に1つ書く。空なら全部読み込む
+        type: string
+        required: false
+        default: ''
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: true
@@ -42,6 +47,9 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
+          # 空なら actions/checkout は「指定なし」として扱い、全部読み込む
+          sparse-checkout: ${{ inputs.sparse-checkout }}
+          sparse-checkout-cone-mode: false
 
       - name: Save the pull request diff as review input
         id: diff
